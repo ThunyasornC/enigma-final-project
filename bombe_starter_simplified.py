@@ -35,7 +35,10 @@ def normalize(text: str) -> str:
     """
     if not isinstance(text, str):
         raise ValueError('Expected text')
-    return ''.join(c for c in text.upper() if c in ALPHABET)
+    return ''.join(
+        c.upper() for c in text
+        if c.isascii() and c.isalpha()
+    )
 
 
 def crib_alignments(ciphertext: str, crib: str) -> list[int]:
@@ -46,10 +49,26 @@ def crib_alignments(ciphertext: str, crib: str) -> list[int]:
     >>> crib_alignments('AXYZ', 'A')
     [1, 2, 3]
     """
-    # TODO 1: Slide the crib over the ciphertext. Discard every offset
-    # with any plaintext/ciphertext letter collision (Enigma never
-    # enciphers a letter to itself). Return sorted zero-based offsets.
-    raise NotImplementedError('TODO 1: crib_alignments')
+    ciphertext = normalize(ciphertext)
+    crib = normalize(crib)
+
+    if not crib:
+        raise ValueError("Crib must contain letters")
+
+    offsets = []
+
+    for offset in range(len(ciphertext) - len(crib) + 1):
+        valid = True
+
+        for j in range(len(crib)):
+            if ciphertext[offset + j] == crib[j]:
+                valid = False
+                break
+
+        if valid:
+            offsets.append(offset)
+
+    return offsets
 
 
 class CribMenu:
@@ -63,13 +82,15 @@ class CribMenu:
     >>> m.edges
     ((1, 'H', 'A'), (2, 'I', 'Z'))
     """
+
     def __init__(self, ciphertext: str, crib: str, offset: int):
         self._ciphertext = normalize(ciphertext)
         self._crib = normalize(crib)
         if not self._crib:
             raise ValueError('Crib must contain letters')
         if not isinstance(offset, int) or offset not in crib_alignments(self._ciphertext, self._crib):
-            raise ValueError('Offset out of bounds or self-encryption collision')
+            raise ValueError(
+                'Offset out of bounds or self-encryption collision')
         self._offset = offset
         self._edges = tuple((offset+j, p, c)
                             for j, (p, c) in enumerate(zip(self._crib, self._ciphertext[offset:offset+len(self._crib)])))
@@ -88,13 +109,22 @@ class CribMenu:
 
     def degrees(self) -> dict[str, int]:
         """Count incident edges; a repeated letter may make a useful test letter."""
-        # TODO 2: Return the incident edge count for each letter.
-        raise NotImplementedError('TODO 2: CribMenu.degrees')
+        counts = Counter()
+
+        for index, plain, cipher in self._edges:
+            counts[plain] += 1
+            counts[cipher] += 1
+
+        return dict(counts)
 
     def suggested_test_letter(self) -> str:
         """Choose a frequently occurring letter in the menu (ties alphabetical)."""
-        # TODO 2: Prefer the highest-degree letter; alphabetically on ties.
-        raise NotImplementedError('TODO 2: suggested_test_letter')
+        degrees = self.degrees()
+
+        return min(
+            degrees,
+            key=lambda letter: (-degrees[letter], letter)
+        )
 
 
 def _core_tables(order: tuple[str, str, str], positions: str, last_index: int) -> list[tuple[int, ...]]:
@@ -135,6 +165,7 @@ class BombeSimulator:
     the menu and propagates deductions; it does NOT search every still-unknown
     plugboard connection. Therefore 'stops' are *partial* hypotheses.
     """
+
     def __init__(self, ciphertext: str, crib: str):
         self._ciphertext = normalize(ciphertext)
         self._crib = normalize(crib)
@@ -164,12 +195,58 @@ class BombeSimulator:
         >>> c = make_machine(positions='ABC').process_text('HELLOWORLD')
         >>> ('I', 'II', 'III'), 'ABC', 0  # doctest: +SKIP
         """
-        # TODO 3: Exhaustively try each allowed rotor order, three-letter
-        # starting windows, and valid crib offset using make_machine(...).
-        # Decrypt from index 0, since stepping before the crib still matters.
-        # Return ALL matches as (order_tuple, windows, offset), in exploration
-        # order, not just the first match.
-        raise NotImplementedError('TODO 3: search_no_plugboard')
+        if orders is None:
+            orders = list(permutations(ROTOR_SPECS))
+
+        if positions is None:
+            positions = [
+                "".join(p)
+                for p in product(ALPHABET, repeat=3)
+            ]
+        else:
+            positions = list(positions)
+
+        valid_offsets = self.alignments()
+
+        if offsets is None:
+            offsets = valid_offsets
+        else:
+            offsets = [
+                offset for offset in offsets
+                if offset in valid_offsets
+            ]
+
+        matches = []
+
+        if not offsets:
+            return matches
+
+        end = max(offsets) + len(self._crib)
+
+        for order in orders:
+            order = tuple(order)
+
+            for windows in positions:
+                machine = make_machine(
+                    positions=windows,
+                    order=order,
+                    pairs=()
+                )
+
+                decoded = machine.process_text(
+                    self._ciphertext[:end]
+                )
+
+                for offset in offsets:
+                    if decoded[
+                        offset:offset + len(self._crib)
+                    ] == self._crib:
+
+                        matches.append(
+                            (order, windows, offset)
+                        )
+
+        return matches
 
     def propagate(self, menu: CribMenu, order: tuple[str, str, str], positions: str,
                   test_letter: str, guessed_partner: str, max_pairs: int = 10) -> dict:
@@ -212,6 +289,7 @@ class CandidateChecker:
     A Bombe stop usually has only PARTIAL plugboard wiring; this checker
     requires a full hypothesized set of pairs before a conclusive crib test.
     """
+
     def __init__(self, ciphertext: str, crib: str, offset: int):
         self.menu = CribMenu(ciphertext, crib, offset)
         self._ciphertext = normalize(ciphertext)
